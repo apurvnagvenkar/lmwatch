@@ -1,0 +1,1365 @@
+openapi: 3.1.0
+info:
+  # Do not change the title, if the title changes, the import paths will be broken
+  title: Api
+  version: 0.1.0
+  description: LMs to Look Out For – model discovery and edge-deployment comparison API
+servers:
+  - url: /api
+    description: Base API path
+tags:
+  - name: health
+    description: Health operations
+  - name: models
+    description: Model search, browse, and profiles
+  - name: compare
+    description: Side-by-side model comparison
+  - name: ingest
+    description: HuggingFace ingestion jobs
+  - name: devices
+    description: Edge device registry
+  - name: stats
+    description: Summary statistics and discovery
+  - name: feedback
+    description: User feedback and feature suggestions
+  - name: discoveries
+    description: Daily latest-upload discovery review queue (admin only)
+
+paths:
+  /healthz:
+    get:
+      operationId: healthCheck
+      tags: [health]
+      summary: Health check
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatus"
+
+  /models:
+    get:
+      operationId: listModels
+      tags: [models]
+      summary: Search and browse models with filters
+      parameters:
+        - name: q
+          in: query
+          schema: { type: ["string", "null"] }
+          description: Full-text search across model id, author, tags
+        - name: param_size_min
+          in: query
+          schema: { type: ["number", "null"] }
+          description: Minimum total params in billions
+        - name: param_size_max
+          in: query
+          schema: { type: ["number", "null"] }
+          description: Maximum total params in billions
+        - name: architecture_type
+          in: query
+          schema:
+            type: ["string", "null"]
+            enum: ["dense", "moe", null]
+          description: Filter dense vs Mixture-of-Experts
+        - name: modality
+          in: query
+          schema:
+            type: array
+            items: { type: string }
+          description: "Modality filter: text, vision, audio"
+        - name: commercial_use_allowed
+          in: query
+          schema: { type: ["boolean", "null"] }
+          description: Filter by commercial use allowed
+        - name: context_length_min
+          in: query
+          schema: { type: ["integer", "null"] }
+          description: Minimum context length in tokens
+        - name: fits_gb
+          in: query
+          schema: { type: ["number", "null"] }
+          description: Only return models that fit in X GB at some quantization
+        - name: quantization_format
+          in: query
+          schema:
+            type: array
+            items: { type: string }
+          description: "Weight formats available: GGUF, AWQ, GPTQ, MLX, ONNX, ExecuTorch, safetensors"
+        - name: pipeline_tag
+          in: query
+          schema: { type: ["string", "null"] }
+          description: HF pipeline tag filter (text-generation, image-text-to-text, etc.)
+        - name: is_instruct
+          in: query
+          schema: { type: ["boolean", "null"] }
+          description: Filter by chat/instruct vs base
+        - name: major_labs
+          in: query
+          schema: { type: ["boolean", "null"] }
+          description: Only return models from major AI labs (Qwen, Google, Meta, DeepSeek, etc.)
+        - name: edge
+          in: query
+          schema: { type: ["boolean", "null"] }
+          description: Only return edge-deployable models (<=8B params AND fitting the INT4 edge budget)
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [downloads, likes, created_at, last_modified, total_params, memory_fp16]
+            default: downloads
+        - name: sort_dir
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+        - name: page
+          in: query
+          schema: { type: integer, default: 1, minimum: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 20, minimum: 1, maximum: 1000 }
+      responses:
+        "200":
+          description: Paginated model list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelListResponse"
+
+  /models/{modelId}:
+    get:
+      operationId: getModel
+      tags: [models]
+      summary: Get full model profile
+      parameters:
+        - name: modelId
+          in: path
+          required: true
+          schema: { type: string }
+          description: Internal model UUID
+      responses:
+        "200":
+          description: Model profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelProfile"
+        "404":
+          description: Model not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /models/{modelId}/enrich:
+    post:
+      operationId: enrichModel
+      tags: [models]
+      summary: Generate AI insights for a model from its HuggingFace model card
+      parameters:
+        - name: modelId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnrichInput"
+      responses:
+        "200":
+          description: Enrichment result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnrichResult"
+        "404":
+          description: Model not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: AI enrichment not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /enrich/all:
+    post:
+      operationId: enrichAllModels
+      tags: [models]
+      summary: Backfill AI insights for all models missing them
+      parameters:
+        - name: force
+          in: query
+          schema: { type: boolean, default: false }
+          description: Re-generate for all models, not just missing ones
+      responses:
+        "202":
+          description: Enrichment started in background
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnrichAllResult"
+        "503":
+          description: AI enrichment not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /fit-check:
+    get:
+      operationId: checkModelFit
+      tags: [models]
+      summary: Check if a model fits in a device's memory
+      parameters:
+        - name: model_id
+          in: query
+          required: true
+          schema: { type: string }
+          description: Internal model UUID
+        - name: device_id
+          in: query
+          required: true
+          schema: { type: string }
+        - name: quantization
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [fp16, int8, int4, gguf_q4_k_m, gguf_q5_k_m, gguf_q8_0]
+        - name: context_length
+          in: query
+          schema: { type: ["integer", "null"] }
+          description: Context length in tokens (defaults to model max)
+      responses:
+        "200":
+          description: Fit check result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FitCheckResult"
+        "404":
+          description: Model or device not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /compare:
+    post:
+      operationId: compareModels
+      tags: [compare]
+      summary: Compare 2-4 models side by side
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CompareInput"
+      responses:
+        "200":
+          description: Comparison table
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CompareResult"
+        "400":
+          description: Invalid input
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /feedback:
+    post:
+      operationId: submitFeedback
+      tags: [feedback]
+      summary: Submit user feedback or a feature/model suggestion
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FeedbackInput"
+      responses:
+        "201":
+          description: Feedback received
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeedbackResult"
+        "400":
+          description: Invalid feedback
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    get:
+      operationId: listFeedback
+      tags: [feedback]
+      summary: List all submitted feedback (admin only)
+      description: >-
+        Returns every feedback submission, newest first. Requires an
+        `X-Admin-Token` header that matches the server's FEEDBACK_ADMIN_TOKEN.
+      responses:
+        "200":
+          description: All feedback submissions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeedbackListResponse"
+        "401":
+          description: Missing or invalid admin token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Admin access is not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /discoveries:
+    get:
+      operationId: listDiscoveries
+      tags: [discoveries]
+      summary: List discovered models awaiting review (admin only)
+      description: >-
+        Returns models found by the daily discovery job, filtered by status,
+        newest first, plus status counts and the last run. Requires an
+        `X-Admin-Token` header that matches the server's FEEDBACK_ADMIN_TOKEN.
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [pending, approved, rejected]
+            default: pending
+        - name: limit
+          in: query
+          schema: { type: integer, default: 100, maximum: 500 }
+      responses:
+        "200":
+          description: Discovered models
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiscoveryListResponse"
+        "401":
+          description: Missing or invalid admin token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Admin access is not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /discoveries/run:
+    post:
+      operationId: runDiscovery
+      tags: [discoveries]
+      summary: Trigger the discovery job immediately (admin only)
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 30, maximum: 100 }
+      responses:
+        "202":
+          description: Discovery run started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiscoveryRunStarted"
+        "401":
+          description: Missing or invalid admin token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Admin access is not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /discoveries/{pending_id}/approve:
+    post:
+      operationId: approveDiscovery
+      tags: [discoveries]
+      summary: Approve a discovered model into the live catalog (admin only)
+      parameters:
+        - name: pending_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Model approved and added to the catalog
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiscoveryActionResult"
+        "401":
+          description: Missing or invalid admin token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Pending model not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Model was rejected and cannot be approved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: Could not fetch model metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Admin access is not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /discoveries/{pending_id}/reject:
+    post:
+      operationId: rejectDiscovery
+      tags: [discoveries]
+      summary: Reject a discovered model (admin only)
+      parameters:
+        - name: pending_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Model rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiscoveryActionResult"
+        "401":
+          description: Missing or invalid admin token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Pending model not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Model already approved and cannot be rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Admin access is not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /ingest:
+    post:
+      operationId: ingestModel
+      tags: [ingest]
+      summary: Trigger ingestion of a HuggingFace model
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IngestInput"
+      responses:
+        "202":
+          description: Ingestion job created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IngestJob"
+        "400":
+          description: Invalid model id
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Model already in the catalog
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /ingest/bulk:
+    post:
+      operationId: bulkIngestModels
+      tags: [ingest]
+      summary: Bulk-ingest popular/trending SLMs into the catalog (admin only)
+      description: >
+        Discovers and ingests up to `target` NEW qualifying models from
+        HuggingFace directly into the live catalog. Synchronous and bounded so
+        it finishes within one request; idempotent (skips models already
+        present), so it can be called repeatedly until the catalog reaches the
+        desired size.
+      parameters:
+        - name: target
+          in: query
+          schema: { type: integer, default: 40, minimum: 1, maximum: 200 }
+        - name: max_params_b
+          in: query
+          schema: { type: number, default: 72 }
+      responses:
+        "200":
+          description: Ingestion summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BulkIngestSummary"
+        "401":
+          description: Missing or invalid admin token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Admin access is not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /ingest/jobs:
+    get:
+      operationId: listIngestJobs
+      tags: [ingest]
+      summary: List recent ingestion jobs
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 20, maximum: 100 }
+      responses:
+        "200":
+          description: List of ingest jobs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/IngestJob"
+
+  /ingest/jobs/{jobId}:
+    get:
+      operationId: getIngestJob
+      tags: [ingest]
+      summary: Get ingestion job status
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Job status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IngestJob"
+        "404":
+          description: Job not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /devices:
+    get:
+      operationId: listDevices
+      tags: [devices]
+      summary: List known edge and GPU devices with memory specs
+      responses:
+        "200":
+          description: Device list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Device"
+
+  /stats:
+    get:
+      operationId: getStats
+      tags: [stats]
+      summary: Summary statistics for discovery
+      responses:
+        "200":
+          description: Platform stats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlatformStats"
+
+  /models/recent:
+    get:
+      operationId: listRecentModels
+      tags: [models]
+      summary: Recently added or updated models
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 10, maximum: 50 }
+      responses:
+        "200":
+          description: Recent models
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ModelSummary"
+
+  /models/trending:
+    get:
+      operationId: listTrendingModels
+      tags: [models]
+      summary: Trending models by downloads
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 10, maximum: 50 }
+      responses:
+        "200":
+          description: Trending models
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ModelSummary"
+
+  /models/edge-picks:
+    get:
+      operationId: listEdgePicks
+      tags: [models]
+      summary: Curated small models well-suited for edge deployment
+      parameters:
+        - name: fits_gb
+          in: query
+          schema: { type: ["number", "null"] }
+          description: Optional memory budget filter in GB
+        - name: limit
+          in: query
+          schema: { type: integer, default: 10, maximum: 50 }
+      responses:
+        "200":
+          description: Edge-optimized model picks
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ModelSummary"
+
+  /models/major-labs:
+    get:
+      operationId: listMajorLabModels
+      tags: [models]
+      summary: Flagship model from each major AI lab (Qwen, Google, Meta, DeepSeek, etc.)
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 8, maximum: 50 }
+      responses:
+        "200":
+          description: One flagship (most-downloaded) model per major lab
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ModelSummary"
+
+components:
+  schemas:
+    HealthStatus:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string }
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+
+    # ──────────────────────────────────────────────
+    # Provenance wrapper for individual field values
+    # ──────────────────────────────────────────────
+    ProvenanceString:
+      type: object
+      required: [value, source, verified]
+      properties:
+        value: { type: ["string", "null"] }
+        source: { type: ["string", "null"], description: "e.g. config.json, model_info, readme" }
+        verified: { type: boolean, description: true if from structured JSON; false if self-reported/prose }
+
+    ProvenanceInteger:
+      type: object
+      required: [value, source, verified]
+      properties:
+        value: { type: ["integer", "null"] }
+        source: { type: ["string", "null"] }
+        verified: { type: boolean }
+
+    ProvenanceNumber:
+      type: object
+      required: [value, source, verified]
+      properties:
+        value: { type: ["number", "null"] }
+        source: { type: ["string", "null"] }
+        verified: { type: boolean }
+
+    ProvenanceBoolean:
+      type: object
+      required: [value, source, verified]
+      properties:
+        value: { type: ["boolean", "null"] }
+        source: { type: ["string", "null"] }
+        verified: { type: boolean }
+
+    # ──────────────────────────────────────────────
+    # Model summary (list view)
+    # ──────────────────────────────────────────────
+    ModelSummary:
+      type: object
+      required:
+        - id
+        - hf_model_id
+        - author
+        - pipeline_tag
+        - architecture_type
+        - downloads
+        - likes
+        - ingested_at
+      properties:
+        id: { type: string, description: Internal UUID }
+        hf_model_id: { type: string, description: "e.g. microsoft/Phi-3-mini-4k-instruct" }
+        author: { type: ["string", "null"] }
+        pipeline_tag: { type: ["string", "null"] }
+        architecture_type:
+          type: ["string", "null"]
+          enum: ["dense", "moe", null]
+        model_type: { type: ["string", "null"], description: "e.g. phi3, llama, mistral" }
+        total_params_b: { type: ["number", "null"], description: Total parameters in billions }
+        active_params_b: { type: ["number", "null"], description: Active parameters in billions (for MoE; equals total_params_b for dense) }
+        memory_fp16_gb: { type: ["number", "null"], description: Estimated memory at FP16 in GB }
+        memory_int8_gb: { type: ["number", "null"], description: Estimated memory at INT8 in GB }
+        memory_int4_gb: { type: ["number", "null"], description: Estimated memory at INT4 in GB }
+        max_context_length: { type: ["integer", "null"] }
+        license: { type: ["string", "null"] }
+        commercial_use_allowed: { type: ["boolean", "null"] }
+        is_instruct: { type: ["boolean", "null"], description: Has chat template / is instruct tuned }
+        available_formats:
+          type: array
+          items: { type: string }
+          description: "e.g. [safetensors, GGUF, ONNX, MLX]"
+        modalities:
+          type: array
+          items: { type: string }
+          description: "e.g. [text, vision]"
+        downloads: { type: integer }
+        likes: { type: integer }
+        gated: { type: boolean }
+        ingested_at: { type: string, format: date-time }
+        last_modified: { type: ["string", "null"], format: date-time }
+
+    ModelListResponse:
+      type: object
+      required: [items, total, page, limit]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelSummary"
+        total: { type: integer }
+        page: { type: integer }
+        limit: { type: integer }
+
+    # ──────────────────────────────────────────────
+    # Full model profile
+    # ──────────────────────────────────────────────
+    ModelProfile:
+      type: object
+      required:
+        - id
+        - hf_model_id
+        - ingested_at
+        - identity
+        - architecture
+        - computed
+        - deployability
+        - provenance_summary
+      properties:
+        id: { type: string }
+        hf_model_id: { type: string }
+        ingested_at: { type: string, format: date-time }
+        ingest_status:
+          type: string
+          enum: [complete, gated_partial, failed]
+        gated_message: { type: ["string", "null"] }
+
+        identity:
+          $ref: "#/components/schemas/ModelIdentity"
+
+        architecture:
+          $ref: "#/components/schemas/ModelArchitecture"
+
+        moe:
+          $ref: "#/components/schemas/MoEDetails"
+
+        quantization_config:
+          $ref: "#/components/schemas/QuantizationConfig"
+
+        tokenizer:
+          $ref: "#/components/schemas/TokenizerInfo"
+
+        deployability:
+          $ref: "#/components/schemas/DeployabilityInfo"
+
+        computed:
+          $ref: "#/components/schemas/ComputedFields"
+
+        provenance_summary:
+          $ref: "#/components/schemas/ProvenanceSummary"
+
+        ai_insights:
+          anyOf:
+            - $ref: "#/components/schemas/AIInsights"
+            - type: "null"
+
+    ModelIdentity:
+      type: object
+      properties:
+        author: { $ref: "#/components/schemas/ProvenanceString" }
+        created_at: { $ref: "#/components/schemas/ProvenanceString" }
+        last_modified: { $ref: "#/components/schemas/ProvenanceString" }
+        downloads: { $ref: "#/components/schemas/ProvenanceInteger" }
+        likes: { $ref: "#/components/schemas/ProvenanceInteger" }
+        gated: { $ref: "#/components/schemas/ProvenanceBoolean" }
+        private: { $ref: "#/components/schemas/ProvenanceBoolean" }
+        library_name: { $ref: "#/components/schemas/ProvenanceString" }
+        pipeline_tag: { $ref: "#/components/schemas/ProvenanceString" }
+        tags:
+          type: array
+          items: { type: string }
+        license: { $ref: "#/components/schemas/ProvenanceString" }
+        commercial_use_allowed: { $ref: "#/components/schemas/ProvenanceBoolean" }
+        base_model: { $ref: "#/components/schemas/ProvenanceString" }
+        base_model_relation:
+          type: ["string", "null"]
+          enum: ["finetune", "quantized", "merge", "adapter", null]
+        arxiv_id: { $ref: "#/components/schemas/ProvenanceString" }
+        training_tokens_b: { $ref: "#/components/schemas/ProvenanceNumber" }
+        knowledge_cutoff: { $ref: "#/components/schemas/ProvenanceString" }
+
+    ModelArchitecture:
+      type: object
+      properties:
+        model_type: { $ref: "#/components/schemas/ProvenanceString" }
+        architectures: { $ref: "#/components/schemas/ProvenanceString" }
+        architecture_type:
+          type: ["string", "null"]
+          enum: ["dense", "moe", null]
+        hidden_size: { $ref: "#/components/schemas/ProvenanceInteger" }
+        intermediate_size: { $ref: "#/components/schemas/ProvenanceInteger" }
+        num_hidden_layers: { $ref: "#/components/schemas/ProvenanceInteger" }
+        num_attention_heads: { $ref: "#/components/schemas/ProvenanceInteger" }
+        num_key_value_heads: { $ref: "#/components/schemas/ProvenanceInteger" }
+        head_dim: { $ref: "#/components/schemas/ProvenanceInteger" }
+        vocab_size: { $ref: "#/components/schemas/ProvenanceInteger" }
+        max_position_embeddings: { $ref: "#/components/schemas/ProvenanceInteger" }
+        native_context_length: { $ref: "#/components/schemas/ProvenanceInteger" }
+        extended_context_length: { $ref: "#/components/schemas/ProvenanceInteger" }
+        rope_scaling_type: { $ref: "#/components/schemas/ProvenanceString" }
+        hidden_act: { $ref: "#/components/schemas/ProvenanceString" }
+        torch_dtype: { $ref: "#/components/schemas/ProvenanceString" }
+        sliding_window: { $ref: "#/components/schemas/ProvenanceInteger" }
+        tie_word_embeddings: { $ref: "#/components/schemas/ProvenanceBoolean" }
+
+    MoEDetails:
+      type: object
+      properties:
+        num_local_experts: { $ref: "#/components/schemas/ProvenanceInteger" }
+        num_experts_per_tok: { $ref: "#/components/schemas/ProvenanceInteger" }
+        shared_experts: { $ref: "#/components/schemas/ProvenanceInteger" }
+
+    QuantizationConfig:
+      type: object
+      properties:
+        method: { $ref: "#/components/schemas/ProvenanceString" }
+        bits: { $ref: "#/components/schemas/ProvenanceInteger" }
+        group_size: { $ref: "#/components/schemas/ProvenanceInteger" }
+
+    TokenizerInfo:
+      type: object
+      properties:
+        tokenizer_type: { $ref: "#/components/schemas/ProvenanceString" }
+        has_chat_template: { $ref: "#/components/schemas/ProvenanceBoolean" }
+        is_instruct: { $ref: "#/components/schemas/ProvenanceBoolean" }
+        vocab_size: { $ref: "#/components/schemas/ProvenanceInteger" }
+        bos_token: { $ref: "#/components/schemas/ProvenanceString" }
+        eos_token: { $ref: "#/components/schemas/ProvenanceString" }
+
+    DeployabilityInfo:
+      type: object
+      properties:
+        available_formats:
+          type: array
+          items: { type: string }
+        has_safetensors: { type: boolean }
+        has_gguf: { type: boolean }
+        has_onnx: { type: boolean }
+        has_mlx: { type: boolean }
+        has_executorch: { type: boolean }
+        has_openvino: { type: boolean }
+        is_lora_adapter: { type: boolean }
+        is_sharded: { type: boolean }
+        total_size_gb: { type: ["number", "null"] }
+        modalities:
+          type: array
+          items: { type: string }
+
+    ComputedFields:
+      type: object
+      description: Derived fields computed from structured data
+      properties:
+        total_params_b:
+          type: ["number", "null"]
+          description: Total parameters in billions
+        active_params_b:
+          type: ["number", "null"]
+          description: Active parameters in billions (for MoE, only num_experts_per_tok FFN experts counted)
+        memory_fp16_gb:
+          type: ["number", "null"]
+          description: Memory footprint at FP16 in GB (2 bytes/param)
+        memory_int8_gb:
+          type: ["number", "null"]
+          description: Memory footprint at INT8 in GB (1 byte/param)
+        memory_int4_gb:
+          type: ["number", "null"]
+          description: Memory footprint at INT4 in GB (0.5 bytes/param)
+        kv_cache_bytes_per_token:
+          type: ["integer", "null"]
+          description: KV cache size per token in bytes (2 x layers x kv_heads x head_dim x dtype_bytes)
+        kv_cache_gb_at_max_ctx:
+          type: ["number", "null"]
+          description: Total KV cache at model max context length in GB
+        gqa_ratio:
+          type: ["number", "null"]
+          description: GQA compression ratio = num_attention_heads / num_key_value_heads
+        params_computation_method:
+          type: ["string", "null"]
+          description: "How params were computed: safetensors_metadata, index_json, tensor_sum, estimated"
+
+    ProvenanceSummary:
+      type: object
+      required: [verified_count, unverified_count, unavailable_count]
+      properties:
+        verified_count: { type: integer }
+        unverified_count: { type: integer }
+        unavailable_count: { type: integer }
+
+    # ──────────────────────────────────────────────
+    # AI enrichment (Claude via Replit AI Integrations)
+    # ──────────────────────────────────────────────
+    AIInsights:
+      type: object
+      description: >-
+        AI-generated enrichment from the model card (Claude via Replit AI
+        Integrations). Augments, never overrides, structured specs.
+      properties:
+        summary: { type: ["string", "null"] }
+        highlights:
+          type: array
+          items: { $ref: "#/components/schemas/AIHighlight" }
+        use_cases:
+          type: array
+          items: { type: string }
+        benchmarks:
+          type: array
+          items: { $ref: "#/components/schemas/AIBenchmark" }
+        edge_notes: { type: ["string", "null"] }
+        sources:
+          type: array
+          items: { $ref: "#/components/schemas/AISource" }
+        enriched_at: { type: ["string", "null"], format: date-time }
+        model_used: { type: ["string", "null"] }
+
+    AIHighlight:
+      type: object
+      required: [text, source]
+      properties:
+        text: { type: string }
+        source: { type: string }
+
+    AIBenchmark:
+      type: object
+      required: [name, value, source]
+      properties:
+        name: { type: string }
+        value: { type: string }
+        source: { type: string }
+
+    AISource:
+      type: object
+      required: [label, url]
+      properties:
+        label: { type: string }
+        url: { type: string }
+
+    EnrichInput:
+      type: object
+      properties:
+        force:
+          type: boolean
+          default: false
+          description: Re-generate even if already enriched
+
+    EnrichResult:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string }
+        model_id: { type: ["string", "null"] }
+        reason: { type: ["string", "null"] }
+        enriched_at: { type: ["string", "null"] }
+
+    EnrichAllResult:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string }
+        total_models: { type: integer }
+        to_enrich: { type: integer }
+
+    # ──────────────────────────────────────────────
+    # Comparison
+    # ──────────────────────────────────────────────
+    CompareInput:
+      type: object
+      required: [model_ids]
+      properties:
+        model_ids:
+          type: array
+          items: { type: string }
+          minItems: 2
+          maxItems: 4
+
+    CompareResult:
+      type: object
+      required: [models, rows]
+      properties:
+        models:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelSummary"
+        rows:
+          type: array
+          items:
+            $ref: "#/components/schemas/CompareRow"
+
+    CompareRow:
+      type: object
+      required: [attribute, category, values]
+      properties:
+        attribute: { type: string }
+        category:
+          type: string
+          enum: [identity, architecture, memory, moe, tokenizer, deployability, computed]
+        values:
+          type: array
+          items:
+            $ref: "#/components/schemas/CompareCell"
+
+    CompareCell:
+      type: object
+      required: [model_id, display_value, verified]
+      properties:
+        model_id: { type: string }
+        display_value: { type: ["string", "null"] }
+        raw_value: {}
+        verified: { type: boolean }
+        source: { type: ["string", "null"] }
+        unavailable: { type: boolean }
+
+    # ──────────────────────────────────────────────
+    # Ingest
+    # ──────────────────────────────────────────────
+    IngestInput:
+      type: object
+      required: [hf_model_id]
+      properties:
+        hf_model_id:
+          type: string
+          description: "HuggingFace model id, e.g. microsoft/Phi-3-mini-4k-instruct"
+    IngestJob:
+      type: object
+      required: [job_id, hf_model_id, status, created_at]
+      properties:
+        job_id: { type: string }
+        hf_model_id: { type: string }
+        status:
+          type: string
+          enum: [pending, running, complete, failed, gated_partial]
+        model_id: { type: ["string", "null"], description: Internal model UUID if successfully stored }
+        created_at: { type: string, format: date-time }
+        completed_at: { type: ["string", "null"], format: date-time }
+        error: { type: ["string", "null"] }
+        gated: { type: boolean }
+
+    # ──────────────────────────────────────────────
+    # Feedback
+    # ──────────────────────────────────────────────
+    FeedbackInput:
+      type: object
+      required: [message]
+      properties:
+        category:
+          type: string
+          enum: [feature, model, bug, other]
+          default: feature
+          description: What kind of feedback this is
+        message:
+          type: string
+          minLength: 1
+          maxLength: 4000
+          description: The feedback or suggestion text
+        email:
+          type: ["string", "null"]
+          description: Optional email if the user wants a reply
+
+    FeedbackResult:
+      type: object
+      required: [id, status, created_at]
+      properties:
+        id: { type: string }
+        status: { type: string }
+        created_at: { type: string, format: date-time }
+
+    FeedbackItem:
+      type: object
+      required: [id, category, message, created_at]
+      properties:
+        id: { type: string }
+        category:
+          type: string
+          enum: [feature, model, bug, other]
+        message: { type: string }
+        email: { type: ["string", "null"] }
+        created_at: { type: string, format: date-time }
+
+    FeedbackListResponse:
+      type: object
+      required: [total, items]
+      properties:
+        total: { type: integer }
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/FeedbackItem"
+
+    # ──────────────────────────────────────────────
+    # Discoveries (daily latest-upload review queue)
+    # ──────────────────────────────────────────────
+    PendingModel:
+      type: object
+      required: [id, hf_model_id, status, discovered_at]
+      properties:
+        id: { type: string }
+        hf_model_id: { type: string }
+        status:
+          type: string
+          enum: [pending, approved, rejected]
+        discovered_at: { type: string, format: date-time }
+        reviewed_at: { type: ["string", "null"], format: date-time }
+        model_id: { type: ["string", "null"] }
+        author: { type: ["string", "null"] }
+        created_at_hf: { type: ["string", "null"], format: date-time }
+        downloads: { type: integer }
+        likes: { type: integer }
+        gated: { type: boolean }
+        pipeline_tag: { type: ["string", "null"] }
+        license: { type: ["string", "null"] }
+        architecture_type: { type: ["string", "null"] }
+        total_params_b: { type: ["number", "null"] }
+        active_params_b: { type: ["number", "null"] }
+        memory_int4_gb: { type: ["number", "null"] }
+        has_safetensors: { type: boolean }
+        has_gguf: { type: boolean }
+        ingest_status: { type: ["string", "null"] }
+
+    DiscoveryRunInfo:
+      type: object
+      required: [id, status, trigger]
+      properties:
+        id: { type: string }
+        started_at: { type: ["string", "null"], format: date-time }
+        finished_at: { type: ["string", "null"], format: date-time }
+        status:
+          type: string
+          enum: [running, complete, failed]
+        trigger:
+          type: string
+          enum: [scheduled, manual]
+        discovered: { type: integer }
+        scanned: { type: integer }
+        error: { type: ["string", "null"] }
+
+    DiscoveryCounts:
+      type: object
+      required: [pending, approved, rejected]
+      properties:
+        pending: { type: integer }
+        approved: { type: integer }
+        rejected: { type: integer }
+
+    DiscoveryListResponse:
+      type: object
+      required: [status, total, counts, items]
+      properties:
+        status: { type: string }
+        total: { type: integer }
+        counts:
+          $ref: "#/components/schemas/DiscoveryCounts"
+        last_run:
+          anyOf:
+            - $ref: "#/components/schemas/DiscoveryRunInfo"
+            - type: "null"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/PendingModel"
+
+    DiscoveryActionResult:
+      type: object
+      required: [id, status, hf_model_id]
+      properties:
+        id: { type: string }
+        status: { type: string }
+        hf_model_id: { type: string }
+        model_id: { type: ["string", "null"] }
+
+    DiscoveryRunStarted:
+      type: object
+      required: [status, trigger, limit]
+      properties:
+        status: { type: string }
+        trigger: { type: string }
+        limit: { type: integer }
+
+    BulkIngestSummary:
+      type: object
+      required: [inserted, scanned, skipped, already, target]
+      properties:
+        inserted: { type: integer }
+        scanned: { type: integer }
+        skipped: { type: integer }
+        already: { type: integer }
+        target: { type: integer }
+
+    # ──────────────────────────────────────────────
+    # Devices
+    # ──────────────────────────────────────────────
+    Device:
+      type: object
+      required: [id, name, category, memory_gb]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        category:
+          type: string
+          enum: [phone, raspberry_pi, jetson, desktop_gpu, laptop_gpu, workstation_gpu, other]
+        memory_gb: { type: number }
+        description: { type: ["string", "null"] }
+        notes: { type: ["string", "null"] }
+
+    # ──────────────────────────────────────────────
+    # Fit check
+    # ──────────────────────────────────────────────
+    FitCheckResult:
+      type: object
+      required: [model_id, device_id, quantization, context_length, fits, model_memory_gb, kv_cache_gb, total_gb, device_memory_gb]
+      properties:
+        model_id: { type: string }
+        device_id: { type: string }
+        quantization: { type: string }
+        context_length: { type: integer }
+        fits: { type: boolean }
+        model_memory_gb: { type: number }
+        kv_cache_gb: { type: number }
+        total_gb: { type: number }
+        device_memory_gb: { type: number }
+        headroom_gb: { type: number }
+        notes: { type: ["string", "null"] }
+
+    # ──────────────────────────────────────────────
+    # Stats
+    # ──────────────────────────────────────────────
+    PlatformStats:
+      type: object
+      required: [total_models, last_updated]
+      properties:
+        total_models: { type: integer }
+        dense_models: { type: integer }
+        moe_models: { type: integer }
+        instruct_models: { type: integer }
+        base_models: { type: integer }
+        by_param_bucket:
+          type: array
+          items:
+            $ref: "#/components/schemas/BucketCount"
+        by_modality:
+          type: array
+          items:
+            $ref: "#/components/schemas/BucketCount"
+        by_format:
+          type: array
+          items:
+            $ref: "#/components/schemas/BucketCount"
+        last_updated: { type: string, format: date-time }
+
+    BucketCount:
+      type: object
+      required: [label, count]
+      properties:
+        label: { type: string }
+        count: { type: integer }
